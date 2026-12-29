@@ -1,0 +1,44 @@
+# Publishes a release. When VERSION on main holds a number that has no tag yet, this checks the files, adds the tag
+# (for example v0.8.6) and waits until jsDelivr serves it. The files are built in starfish-c2 (npm run release).
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Check the files
+        id: check
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION must look like 0.8.6"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then echo "v$v exists, nothing to do"; exit 0; fi
+          for f in starfish.core.min.js starfish.css starfish.components.css; do test -s "$f" || { echo "::error::$f is missing"; exit 1; }; done
+          for f in starfish.*.js starfish.css starfish.components.css; do
+            head -n 1 "$f" | grep -qF "website effects v$v " || { echo "::error file=$f::not built as v$v"; exit 1; }
+          done
+          for f in starfish.*.js; do node --check "$f"; done
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+      - name: Tag
+        if: steps.check.outputs.tag
+        env: { TAG: "${{ steps.check.outputs.tag }}" }
+        run: git tag "$TAG" && git push origin "refs/tags/$TAG"
+      - name: Wait for jsDelivr
+        if: steps.check.outputs.tag
+        env: { TAG: "${{ steps.check.outputs.tag }}" }
+        run: |
+          for f in starfish.*.js starfish.css starfish.components.css; do
+            for i in $(seq 1 20); do
+              if curl -fsS "https://cdn.jsdelivr.net/gh/$GITHUB_REPOSITORY@$TAG/$f" -o /tmp/f && cmp -s /tmp/f "$f"; then continue 2; fi
+              sleep 10
+            done
+            echo "::error::jsDelivr does not serve $f as built"; exit 1
+          done
